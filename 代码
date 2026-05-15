@@ -1,0 +1,746 @@
+#include <WiFi.h>
+#include <DNSServer.h>
+#include <WebServer.h>
+#include <EEPROM.h>
+#include <Wire.h>
+#include <U8g2lib.h>
+
+// ========== ESP32-C3 引脚定义 ==========
+#define OLED_SDA 4
+#define OLED_SCL 5
+
+// 创建U8g2对象（支持中文）
+U8G2_SSD1306_128X64_NONAME_F_SW_I2C u8g2(U8G2_R0, OLED_SCL, OLED_SDA, U8X8_PIN_NONE);
+
+// ========== EEPROM配置 ==========
+#define EEPROM_SIZE 512
+
+// ========== 配网配置 ==========
+const char* ap_ssid = "SatLine_Config";
+const char* ap_password = NULL;
+
+WebServer server(80);
+DNSServer dnsServer;
+String displayText = "你好世界";
+
+// ========== 保存文字 ==========
+void saveTextToEEPROM(String text) {
+  for (int i = 0; i < EEPROM_SIZE; i++) {
+    if (i < text.length()) {
+      EEPROM.write(i, text[i]);
+    } else {
+      EEPROM.write(i, 0);
+    }
+  }
+  EEPROM.commit();
+}
+
+String loadTextFromEEPROM() {
+  String text = "";
+  for (int i = 0; i < EEPROM_SIZE; i++) {
+    char c = char(EEPROM.read(i));
+    if (c == 0) break;
+    text += c;
+  }
+  if (text.length() == 0) text = "你好世界";
+  return text;
+}
+
+// ========== 显示中文 ==========
+void updateDisplay() {
+  u8g2.clearBuffer();
+  u8g2.enableUTF8Print();
+  u8g2.setFont(u8g2_font_wqy12_t_gb2312);
+  
+  u8g2.setCursor(0, 10);
+  u8g2.print("SatLine OS");
+  u8g2.drawHLine(0, 14, 128);
+  
+  u8g2.setCursor(0, 30);
+  
+  String text = displayText;
+  int maxLen = 16;
+  int line = 0;
+  while (text.length() > maxLen && line < 3) {
+    u8g2.print(text.substring(0, maxLen));
+    text = text.substring(maxLen);
+    line++;
+    u8g2.setCursor(0, 30 + line * 12);
+  }
+  u8g2.print(text);
+  
+  u8g2.setCursor(0, 58);
+  u8g2.print("IP:");
+  u8g2.print(WiFi.softAPIP());
+  
+  u8g2.sendBuffer();
+}
+
+// ========== 华丽HTML页面 ==========
+String getHTML() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>SatLine OS - 智能显示控制</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            min-height: 100vh;
+            background: linear-gradient(135deg, #0a0a0a 0%, #0d1b2a 25%, #1b263b 50%, #0d1b2a 75%, #0a0a0a 100%);
+            font-family: 'Segoe UI', 'Poppins', 'Microsoft YaHei', system-ui, sans-serif;
+            padding: 20px;
+            position: relative;
+            overflow-x: hidden;
+        }
+        
+        /* 动态粒子背景 */
+        .particles {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 0;
+            overflow: hidden;
+        }
+        
+        .particle {
+            position: absolute;
+            background: radial-gradient(circle, rgba(0, 255, 255, 0.4), transparent);
+            border-radius: 50%;
+            animation: float 8s infinite ease-in-out;
+        }
+        
+        @keyframes float {
+            0%, 100% { transform: translateY(0) translateX(0); opacity: 0; }
+            20% { opacity: 0.6; }
+            80% { opacity: 0.6; }
+            100% { transform: translateY(-100px) translateX(50px); opacity: 0; }
+        }
+        
+        /* 主容器 */
+        .container {
+            max-width: 550px;
+            margin: 0 auto;
+            position: relative;
+            z-index: 1;
+        }
+        
+        /* 主卡片 */
+        .card {
+            background: rgba(10, 20, 30, 0.75);
+            backdrop-filter: blur(15px);
+            border-radius: 48px;
+            padding: 30px 25px;
+            margin-bottom: 20px;
+            border: 1px solid rgba(0, 255, 255, 0.25);
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5), 0 0 20px rgba(0, 255, 255, 0.1);
+            transition: all 0.3s ease;
+        }
+        
+        .card:hover {
+            border-color: rgba(0, 255, 255, 0.6);
+            box-shadow: 0 25px 60px rgba(0, 0, 0, 0.6), 0 0 30px rgba(0, 255, 255, 0.2);
+        }
+        
+        /* 头部 */
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        
+        .logo-wrapper {
+            position: relative;
+            width: 80px;
+            height: 80px;
+            margin: 0 auto 15px;
+        }
+        
+        .logo-bg {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(135deg, #00ffcc, #0066ff, #00ffcc);
+            border-radius: 24px;
+            animation: rotate 3s linear infinite;
+        }
+        
+        @keyframes rotate {
+            0% { transform: rotate(0deg); filter: blur(0px); }
+            50% { filter: blur(8px); }
+            100% { transform: rotate(360deg); filter: blur(0px); }
+        }
+        
+        .logo {
+            position: absolute;
+            width: 70px;
+            height: 70px;
+            background: #0a0a1a;
+            border-radius: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            top: 5px;
+            left: 5px;
+            font-size: 40px;
+            z-index: 1;
+        }
+        
+        h1 {
+            background: linear-gradient(135deg, #00ffcc, #00aaff, #00ffcc);
+            background-size: 200% 200%;
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            font-size: 32px;
+            letter-spacing: 2px;
+            animation: shimmer 3s ease infinite;
+        }
+        
+        @keyframes shimmer {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+        
+        .subtitle {
+            color: #66ccff;
+            font-size: 12px;
+            margin-top: 8px;
+            opacity: 0.8;
+            letter-spacing: 1px;
+        }
+        
+        /* 输入区域 */
+        .input-group {
+            margin-bottom: 25px;
+        }
+        
+        label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #00ffcc;
+            font-size: 14px;
+            margin-bottom: 12px;
+            font-weight: 500;
+        }
+        
+        .label-icon {
+            font-size: 18px;
+        }
+        
+        textarea {
+            width: 100%;
+            height: 140px;
+            background: rgba(0, 0, 0, 0.6);
+            border: 2px solid rgba(0, 255, 200, 0.3);
+            border-radius: 24px;
+            color: #00ffcc;
+            font-size: 16px;
+            padding: 15px;
+            font-family: 'Courier New', 'Microsoft YaHei', monospace;
+            resize: vertical;
+            transition: all 0.3s ease;
+        }
+        
+        textarea:focus {
+            outline: none;
+            border-color: #00ffcc;
+            box-shadow: 0 0 25px rgba(0, 255, 200, 0.3);
+        }
+        
+        /* 按钮 */
+        .btn {
+            width: 100%;
+            background: linear-gradient(135deg, #00ffcc, #0066ff);
+            border: none;
+            border-radius: 60px;
+            padding: 14px 20px;
+            color: #000;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+        
+        .btn::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: -100%;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+            transition: left 0.5s;
+        }
+        
+        .btn:hover::before {
+            left: 100%;
+        }
+        
+        .btn:hover {
+            transform: scale(1.02);
+            box-shadow: 0 5px 30px rgba(0, 255, 200, 0.5);
+        }
+        
+        .btn:active {
+            transform: scale(0.98);
+        }
+        
+        /* 预览卡片 */
+        .preview-card {
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 28px;
+            padding: 20px;
+            margin-top: 20px;
+            border: 1px solid rgba(0, 255, 200, 0.2);
+        }
+        
+        .preview-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #88aaff;
+            font-size: 12px;
+            margin-bottom: 15px;
+            letter-spacing: 1px;
+        }
+        
+        .oled-simulator {
+            background: #000;
+            border-radius: 20px;
+            padding: 20px;
+            text-align: center;
+            border: 2px solid #333;
+            box-shadow: inset 0 0 20px rgba(0, 255, 0, 0.1), 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+        
+        .oled-header {
+            color: #00ffcc;
+            font-size: 10px;
+            border-bottom: 1px solid #333;
+            padding-bottom: 5px;
+            margin-bottom: 10px;
+            text-align: left;
+        }
+        
+        .oled-content {
+            color: #00ff00;
+            font-family: monospace;
+            font-size: 12px;
+            min-height: 60px;
+            word-break: break-word;
+            text-align: left;
+            line-height: 1.5;
+        }
+        
+        .oled-footer {
+            color: #666;
+            font-size: 8px;
+            border-top: 1px solid #333;
+            padding-top: 5px;
+            margin-top: 10px;
+            text-align: left;
+        }
+        
+        /* 信息卡片 */
+        .info-card {
+            background: rgba(0, 0, 0, 0.4);
+            border-radius: 28px;
+            padding: 20px;
+            margin-top: 20px;
+        }
+        
+        .info-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 0;
+            border-bottom: 1px solid rgba(0, 255, 200, 0.1);
+        }
+        
+        .info-item:last-child {
+            border-bottom: none;
+        }
+        
+        .info-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #88aaff;
+            font-size: 13px;
+        }
+        
+        .info-value {
+            color: #00ffcc;
+            font-weight: bold;
+            font-family: monospace;
+        }
+        
+        /* 状态指示灯 */
+        .status-led {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #00ff00;
+            box-shadow: 0 0 8px #00ff00;
+            animation: blink 1s infinite;
+        }
+        
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        
+        /* 加载动画 */
+        .loading-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+        }
+        
+        .spinner {
+            width: 60px;
+            height: 60px;
+            border: 3px solid rgba(0, 255, 200, 0.3);
+            border-top-color: #00ffcc;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        
+        .loading-text {
+            color: #00ffcc;
+            margin-top: 15px;
+            font-family: monospace;
+        }
+        
+        /* 提示消息 */
+        .toast {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: linear-gradient(135deg, #00ffcc, #0066ff);
+            color: #000;
+            padding: 12px 24px;
+            border-radius: 60px;
+            font-weight: bold;
+            z-index: 1001;
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.3);
+            animation: slideUp 0.3s ease;
+        }
+        
+        @keyframes slideUp {
+            from { transform: translateX(-50%) translateY(100px); opacity: 0; }
+            to { transform: translateX(-50%) translateY(0); opacity: 1; }
+        }
+        
+        /* 字符计数 */
+        .char-count {
+            text-align: right;
+            font-size: 11px;
+            color: #666;
+            margin-top: 8px;
+        }
+        
+        /* 响应式 */
+        @media (max-width: 480px) {
+            body { padding: 15px; }
+            .card { padding: 20px; }
+            h1 { font-size: 26px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="particles" id="particles"></div>
+    <div class="loading-overlay" id="loadingOverlay">
+        <div class="spinner"></div>
+        <div class="loading-text">正在更新屏幕...</div>
+    </div>
+    
+    <div class="container">
+        <div class="card">
+            <div class="header">
+                <div class="logo-wrapper">
+                    <div class="logo-bg"></div>
+                    <div class="logo">⚙️</div>
+                </div>
+                <h1>SatLine OS</h1>
+                <div class="subtitle">智能显示控制终端</div>
+            </div>
+            
+            <form id="updateForm" method="POST" action="/update">
+                <div class="input-group">
+                    <label>
+                        <span class="label-icon">📝</span>
+                        <span>编辑显示内容</span>
+                    </label>
+                    <textarea name="text" id="textInput" maxlength="100" placeholder="输入要显示的文字（支持中文）...">)rawliteral";
+  
+  html += displayText;
+  
+  html += R"rawliteral(</textarea>
+                    <div class="char-count">
+                        <span id="charCount">0</span> / 100 字符
+                    </div>
+                </div>
+                
+                <button type="submit" class="btn" id="submitBtn">
+                    ✨ 更新屏幕显示 ✨
+                </button>
+            </form>
+            
+            <div class="preview-card">
+                <div class="preview-title">
+                    <span>📱</span>
+                    <span>OLED 实时预览</span>
+                </div>
+                <div class="oled-simulator">
+                    <div class="oled-header">SatLine OS</div>
+                    <div class="oled-content" id="previewContent">
+                        )rawliteral";
+  
+  html += displayText;
+  
+  html += R"rawliteral(
+                    </div>
+                    <div class="oled-footer">192.168.4.1</div>
+                </div>
+            </div>
+            
+            <div class="info-card">
+                <div class="info-item">
+                    <span class="info-label">
+                        <span class="status-led"></span>
+                        <span>设备状态</span>
+                    </span>
+                    <span class="info-value">在线运行中</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">
+                        <span>📡</span>
+                        <span>WiFi 热点</span>
+                    </span>
+                    <span class="info-value">SatLine_Config</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">
+                        <span>🔓</span>
+                        <span>加密方式</span>
+                    </span>
+                    <span class="info-value">开放网络（无密码）</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">
+                        <span>🌐</span>
+                        <span>访问地址</span>
+                    </span>
+                    <span class="info-value">192.168.4.1</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">
+                        <span>💾</span>
+                        <span>存储状态</span>
+                    </span>
+                    <span class="info-value">EEPROM 已保存</span>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        // 生成粒子效果
+        function createParticles() {
+            const container = document.getElementById('particles');
+            for(let i = 0; i < 60; i++) {
+                const particle = document.createElement('div');
+                particle.className = 'particle';
+                const size = Math.random() * 8 + 2;
+                particle.style.width = size + 'px';
+                particle.style.height = size + 'px';
+                particle.style.left = Math.random() * 100 + '%';
+                particle.style.top = Math.random() * 100 + '%';
+                particle.style.animationDelay = Math.random() * 8 + 's';
+                particle.style.animationDuration = (Math.random() * 6 + 4) + 's';
+                container.appendChild(particle);
+            }
+        }
+        
+        // 字符计数
+        const textarea = document.getElementById('textInput');
+        const charCount = document.getElementById('charCount');
+        const previewContent = document.getElementById('previewContent');
+        
+        function updateCharCount() {
+            const len = textarea.value.length;
+            charCount.textContent = len;
+            if(len > 80) {
+                charCount.style.color = '#ffaa00';
+            } else if(len > 95) {
+                charCount.style.color = '#ff4444';
+            } else {
+                charCount.style.color = '#666';
+            }
+        }
+        
+        function updatePreview() {
+            let text = textarea.value;
+            if(text.length > 100) text = text.substring(0, 100);
+            previewContent.textContent = text;
+            updateCharCount();
+        }
+        
+        textarea.addEventListener('input', updatePreview);
+        
+        // 表单提交动画
+        const form = document.getElementById('updateForm');
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        const submitBtn = document.getElementById('submitBtn');
+        
+        form.addEventListener('submit', function(e) {
+            loadingOverlay.style.display = 'flex';
+            submitBtn.disabled = true;
+            setTimeout(() => {
+                loadingOverlay.style.display = 'none';
+                submitBtn.disabled = false;
+            }, 2000);
+        });
+        
+        // 显示提示消息
+        function showToast(message, isSuccess = true) {
+            let toast = document.querySelector('.toast');
+            if(toast) toast.remove();
+            
+            toast = document.createElement('div');
+            toast.className = 'toast';
+            toast.textContent = message;
+            toast.style.background = isSuccess ? 'linear-gradient(135deg, #00ffcc, #0066ff)' : 'linear-gradient(135deg, #ff4444, #cc0000)';
+            toast.style.color = isSuccess ? '#000' : '#fff';
+            document.body.appendChild(toast);
+            
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => toast.remove(), 300);
+            }, 3000);
+        }
+        
+        // 检查URL参数
+        const urlParams = new URLSearchParams(window.location.search);
+        if(urlParams.get('success') === '1') {
+            showToast('✅ 屏幕更新成功！', true);
+        }
+        
+        // 初始化
+        createParticles();
+        updateCharCount();
+        
+        // 自动调整textarea高度
+        textarea.style.height = 'auto';
+        textarea.style.height = textarea.scrollHeight + 'px';
+        textarea.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = this.scrollHeight + 'px';
+        });
+        
+        // 添加波纹效果
+        const btn = document.querySelector('.btn');
+        btn.addEventListener('click', function(e) {
+            const ripple = document.createElement('span');
+            ripple.classList.add('ripple');
+            this.appendChild(ripple);
+            setTimeout(() => ripple.remove(), 600);
+        });
+    </script>
+</body>
+</html>
+)rawliteral";
+  
+  return html;
+}
+
+void handleRoot() {
+  server.send(200, "text/html", getHTML());
+}
+
+void handleUpdate() {
+  if (server.hasArg("text")) {
+    displayText = server.arg("text");
+    if (displayText.length() > 100) displayText = displayText.substring(0, 100);
+    updateDisplay();
+    saveTextToEEPROM(displayText);
+    String html = "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
+    html += "<meta http-equiv='refresh' content='2;url=/?success=1'>";
+    html += "<style>body{background:linear-gradient(135deg,#0a0a0a,#1a1a2e);color:#0f0;text-align:center;padding:50px;font-family:monospace;}</style>";
+    html += "</head><body>";
+    html += "<h2>✅ 更新成功！</h2>";
+    html += "<p>屏幕已显示: " + displayText + "</p>";
+    html += "<p>正在返回...</p></body></html>";
+    server.send(200, "text/html", html);
+  } else {
+    server.send(400, "text/plain", "No text received");
+  }
+}
+
+void handleNotFound() {
+  server.send(200, "text/html", getHTML());
+}
+
+void initAPMode() {
+  // 降低WiFi功率减少发热
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  WiFi.softAP(ap_ssid, ap_password);
+  dnsServer.start(53, "*", WiFi.softAPIP());
+  server.on("/", handleRoot);
+  server.on("/update", HTTP_POST, handleUpdate);
+  server.onNotFound(handleNotFound);
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  // 降低I2C速度减少发热
+  Wire.setClock(100000);
+  
+  u8g2.begin();
+  u8g2.enableUTF8Print();
+  
+  EEPROM.begin(EEPROM_SIZE);
+  displayText = loadTextFromEEPROM();
+  
+  // 直接显示主界面，无开机动画
+  updateDisplay();
+  
+  initAPMode();
+}
+
+void loop() {
+  dnsServer.processNextRequest();
+  server.handleClient();
+  delay(50);  // 增加延迟减少CPU占用
+}
